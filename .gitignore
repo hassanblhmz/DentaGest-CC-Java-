@@ -1,0 +1,30 @@
+# Maven
+target/
+dependency-reduced-pom.xml
+
+# IntelliJ IDEA
+.idea/
+*.iml
+out/
+
+# Eclipse
+.classpath
+.project
+.settings/
+bin/
+
+# VS Code
+.vscode/
+
+# NetBeans
+nbproject/
+nbactions.xml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs / generated files
+*.log
+*.pdf
+!Cahier_des_charges_DentaGest.pdf
