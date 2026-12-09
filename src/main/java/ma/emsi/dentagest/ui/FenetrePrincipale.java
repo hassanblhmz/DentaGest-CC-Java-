@@ -6,6 +6,9 @@ import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -20,11 +23,15 @@ import javax.swing.JComponent;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
 
 import ma.emsi.dentagest.ContexteApplication;
 import ma.emsi.dentagest.model.Fonctionnalite;
 import ma.emsi.dentagest.model.NiveauAcces;
+import ma.emsi.dentagest.model.RendezVous;
 import ma.emsi.dentagest.model.Utilisateur;
+import ma.emsi.dentagest.service.SurveillanceRendezVous;
+import ma.emsi.dentagest.util.Formats;
 
 /**
  * Fenêtre principale : un bandeau avec l'utilisateur connecté, un menu
@@ -34,6 +41,10 @@ import ma.emsi.dentagest.model.Utilisateur;
  * n'apparaît que si le profil de l'utilisateur a accès à la fonctionnalité
  * (section 4 du cahier des charges). Les écrans sont créés à la demande, la
  * première fois qu'on les ouvre.</p>
+ *
+ * <p>Pour les profils qui ont accès aux rendez-vous, une surveillance en
+ * tâche de fond signale chaque rendez-vous 15 minutes avant son début
+ * (EF-13), par une notification qui n'interrompt pas le travail en cours.</p>
  */
 public final class FenetrePrincipale extends JFrame {
 
@@ -63,6 +74,8 @@ public final class FenetrePrincipale extends JFrame {
     private final JPanel zoneDeTravail = new JPanel(pile);
     private final Set<String> ecransCrees = new HashSet<>();
     private final JLabel etiquetteUtilisateur = new JLabel();
+    /** Alerte des rendez-vous imminents ; {@code null} si le profil n'a pas accès aux rendez-vous. */
+    private transient SurveillanceRendezVous surveillance;
 
     public FenetrePrincipale(ContexteApplication contexte, Utilisateur utilisateur) {
         super("DentaGest");
@@ -77,9 +90,43 @@ public final class FenetrePrincipale extends JFrame {
         zoneDeTravail.setBackground(Theme.FOND);
         add(zoneDeTravail, BorderLayout.CENTER);
 
-        setMinimumSize(new Dimension(940, 600));
-        setSize(1120, 700);
+        setMinimumSize(new Dimension(1100, 680));
+        setSize(1280, 780);
         setLocationRelativeTo(null);
+
+        // l'alerte concerne ceux qui gèrent les rendez-vous : la secrétaire, et le dentiste pour son agenda
+        if (utilisateur.niveau(Fonctionnalite.RENDEZ_VOUS).permetEcriture()) {
+            surveillance = new SurveillanceRendezVous(contexte.rendezVous(),
+                    // appelé depuis le thread de surveillance : on repasse sur le thread graphique
+                    rdv -> SwingUtilities.invokeLater(() -> alerter(rdv)), Duration.ofSeconds(30));
+            addWindowListener(new WindowAdapter() {
+                @Override
+                public void windowOpened(WindowEvent evenement) {
+                    surveillance.demarrer();
+                }
+            });
+        }
+    }
+
+    /** Notification d'un rendez-vous qui commence dans moins de 15 minutes (EF-13). */
+    private void alerter(RendezVous rdv) {
+        if (!isDisplayable()) {
+            return;
+        }
+        long minutes = Math.max(0, Duration.between(java.time.LocalDateTime.now(), rdv.getDateHeure()).toMinutes());
+        Notification.afficher(this, "Rendez-vous " + (minutes == 0 ? "maintenant" : "dans " + minutes + " min"),
+                Formats.heure(rdv.getDateHeure()) + "  ·  " + rdv.getPatient().getNomComplet() + " ("
+                        + rdv.getPatient().getNumeroDossier() + ")\n" + rdv.getMotif() + "  ·  "
+                        + rdv.getDentiste().getNomComplet());
+    }
+
+    /** La surveillance des rendez-vous s'arrête avec la fenêtre (déconnexion ou fermeture). */
+    @Override
+    public void dispose() {
+        if (surveillance != null) {
+            surveillance.close();
+        }
+        super.dispose();
     }
 
     // ------------------------------------------------------------------
@@ -139,7 +186,7 @@ public final class FenetrePrincipale extends JFrame {
 
         ButtonGroup groupe = new ButtonGroup();
 
-        Supplier<JComponent> fabriqueAccueil = () -> new PanneauAccueil(utilisateurConnecte());
+        Supplier<JComponent> fabriqueAccueil = () -> new PanneauAccueil(contexte, utilisateurConnecte());
         BoutonNavigation accueil = ajouterEntree(menu, groupe, "Accueil", ECRAN_ACCUEIL, fabriqueAccueil);
         for (Fonctionnalite fonctionnalite : MENU) {
             NiveauAcces niveau = utilisateur.niveau(fonctionnalite);
@@ -174,12 +221,20 @@ public final class FenetrePrincipale extends JFrame {
         pile.show(zoneDeTravail, cle);
     }
 
-    /** Associe à chaque fonctionnalité son écran. Les modules à venir affichent un écran d'attente. */
+    /** Associe à chaque fonctionnalité son écran, adapté au niveau d'accès de l'utilisateur. */
     private JComponent creerEcran(Fonctionnalite fonctionnalite, NiveauAcces niveau) {
-        if (fonctionnalite == Fonctionnalite.UTILISATEURS) {
-            return new PanneauUtilisateurs(contexte, this::actualiserEtiquetteUtilisateur);
-        }
-        return new PanneauModuleAVenir(fonctionnalite, niveau);
+        return switch (fonctionnalite) {
+            case UTILISATEURS -> new PanneauUtilisateurs(contexte, this::actualiserEtiquetteUtilisateur);
+            case PATIENTS -> new PanneauPatients(contexte, niveau);
+            case RENDEZ_VOUS -> new PanneauRendezVous(contexte, niveau);
+            case CONSULTATIONS -> new PanneauConsultations(contexte, niveau);
+            case DOCUMENTS -> new PanneauDocuments(contexte, niveau);
+            case FACTURATION -> new PanneauFacturation(contexte, niveau);
+            case CATALOGUE_ACTES -> new PanneauCatalogue(contexte, niveau);
+            case TABLEAU_DE_BORD -> new PanneauTableauDeBord(contexte, niveau);
+            // l'historique médical se consulte dans le dossier patient, ce n'est pas un écran du menu
+            case HISTORIQUE_MEDICAL -> new PanneauAccueil(contexte, utilisateurConnecte());
+        };
     }
 
     // ------------------------------------------------------------------

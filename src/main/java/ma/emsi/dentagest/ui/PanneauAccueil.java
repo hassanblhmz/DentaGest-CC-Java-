@@ -7,6 +7,7 @@ import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Locale;
 
 import javax.swing.BorderFactory;
@@ -14,14 +15,19 @@ import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JTable;
 
+import ma.emsi.dentagest.ContexteApplication;
 import ma.emsi.dentagest.model.Fonctionnalite;
 import ma.emsi.dentagest.model.NiveauAcces;
+import ma.emsi.dentagest.model.RendezVous;
 import ma.emsi.dentagest.model.Utilisateur;
+import ma.emsi.dentagest.util.Formats;
 
 /**
- * Écran d'accueil : message de bienvenue et rappel des fonctions auxquelles
- * le profil de l'utilisateur donne accès.
+ * Écran d'accueil : message de bienvenue, liste des rendez-vous du jour
+ * (EF-13, pour les profils qui ont accès aux rendez-vous) et rappel des
+ * fonctions auxquelles le profil de l'utilisateur donne accès.
  */
 final class PanneauAccueil extends JPanel {
 
@@ -30,7 +36,7 @@ final class PanneauAccueil extends JPanel {
     private static final DateTimeFormatter FORMAT_DATE =
             DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.FRENCH);
 
-    PanneauAccueil(Utilisateur utilisateur) {
+    PanneauAccueil(ContexteApplication contexte, Utilisateur utilisateur) {
         super(new BorderLayout());
         setBackground(Theme.FOND);
         setBorder(BorderFactory.createEmptyBorder(24, 28, 24, 28));
@@ -48,13 +54,66 @@ final class PanneauAccueil extends JPanel {
         entete.add(sousTitre);
         entete.add(Box.createVerticalStrut(20));
 
-        JPanel haut = new JPanel(new BorderLayout());
-        haut.setOpaque(false);
-        haut.add(entete, BorderLayout.NORTH);
-        haut.add(construireCarteDroits(utilisateur), BorderLayout.CENTER);
+        add(entete, BorderLayout.NORTH);
 
-        // placé au nord : la carte garde sa hauteur naturelle au lieu de s'étirer
-        add(haut, BorderLayout.NORTH);
+        JPanel droits = new JPanel(new BorderLayout());
+        droits.setOpaque(false);
+        // placée au nord : la carte garde sa hauteur naturelle au lieu de s'étirer
+        droits.add(construireCarteDroits(utilisateur), BorderLayout.NORTH);
+
+        if (utilisateur.peutAcceder(Fonctionnalite.RENDEZ_VOUS)) {
+            JPanel centre = new JPanel(new BorderLayout(18, 0));
+            centre.setOpaque(false);
+            centre.add(construireRendezVousDuJour(contexte, utilisateur), BorderLayout.CENTER);
+            centre.add(droits, BorderLayout.EAST);
+            add(centre, BorderLayout.CENTER);
+        } else {
+            add(droits, BorderLayout.CENTER);
+        }
+    }
+
+    /** Rendez-vous du jour, chargés en tâche de fond à l'ouverture de l'application (EF-13). */
+    private static JPanel construireRendezVousDuJour(ContexteApplication contexte, Utilisateur utilisateur) {
+        boolean tousLesDentistes = !utilisateur.niveau(Fonctionnalite.RENDEZ_VOUS).estLimiteAuxDonneesPersonnelles();
+        ModeleTable<RendezVous> modele = new ModeleTable<>(List.of(
+                ModeleTable.colonne("Heure", String.class, rdv -> Formats.heure(rdv.getDateHeure())),
+                ModeleTable.colonne("Patient", String.class, rdv -> rdv.getPatient().getNomComplet()),
+                ModeleTable.colonne("Téléphone", String.class, rdv -> rdv.getPatient().getTelephone()),
+                ModeleTable.colonne("Dentiste", String.class, rdv -> rdv.getDentiste().getNomComplet()),
+                ModeleTable.colonne("Motif", String.class, RendezVous::getMotif),
+                ModeleTable.colonne("Statut", String.class, rdv -> rdv.getStatut().getLibelle())));
+        JTable table = Ecrans.table(modele);
+        Ecrans.largeurs(table, 62, 150, 100, 140, 200, 90);
+        table.getColumnModel().getColumn(0).setMinWidth(56);
+        if (!tousLesDentistes) {
+            table.removeColumn(table.getColumnModel().getColumn(3));
+        }
+
+        JLabel titre = new JLabel("Rendez-vous du jour");
+        titre.setFont(Theme.police(Font.BOLD, 14f));
+        titre.setForeground(Theme.TEXTE);
+        JLabel resume = Theme.texteDiscret("Chargement…");
+        JPanel entete = new JPanel(new BorderLayout());
+        entete.setOpaque(false);
+        entete.add(titre, BorderLayout.WEST);
+        entete.add(resume, BorderLayout.EAST);
+
+        JPanel carte = new JPanel(new BorderLayout(0, 10));
+        carte.setBackground(Theme.CARTE);
+        carte.setBorder(Theme.bordureCarte(18));
+        carte.add(entete, BorderLayout.NORTH);
+        carte.add(Ecrans.defilement(table), BorderLayout.CENTER);
+
+        TacheFond.lancer(() -> contexte.rendezVous().duJour(LocalDate.now()), rendezVous -> {
+            modele.definir(rendezVous);
+            long actifs = rendezVous.stream().filter(rdv -> rdv.getStatut().occupeLeCreneau()).count();
+            resume.setText(actifs == 0 ? "Aucun rendez-vous aujourd'hui"
+                    : actifs + " rendez-vous" + (tousLesDentistes ? " au cabinet" : " dans votre agenda"));
+        }, erreur -> {
+            resume.setText(" ");
+            Dialogues.erreur(carte, erreur);
+        });
+        return carte;
     }
 
     /** Tableau des droits du profil : une ligne par fonction du cahier des charges. */

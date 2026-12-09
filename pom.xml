@@ -31,6 +31,12 @@
             <artifactId>openpdf</artifactId>
             <version>2.0.3</version>
         </dependency>
+        <!-- Graphiques du tableau de bord (EF-26) -->
+        <dependency>
+            <groupId>org.jfree</groupId>
+            <artifactId>jfreechart</artifactId>
+            <version>1.5.5</version>
+        </dependency>
         <!-- Hachage des mots de passe -->
         <dependency>
             <groupId>org.mindrot</groupId>
